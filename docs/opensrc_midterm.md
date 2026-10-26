@@ -42,7 +42,7 @@
 | 시간대 배정 `SlotAssignment` | 날짜 × 시작 시각(9~17) × 팀. (날짜, 시작 시각) 유일 |
 
 환경변수(`livinglab/settings.py`): `OPENSRC_SLOT_START`/`OPENSRC_SLOT_END` (기본 9/18), `OPENSRC_SENSOR_ONLINE_MINUTES` (기본 10), `OPENSRC_SENSOR_IP_ONLINE_MINUTES` (기본 70),
-`OPENSRC_MIDTERM_FULL_SCORE` (10), `OPENSRC_MIDTERM_PENALTY` (2), `OPENSRC_MIDTERM_CACHE_SECONDS` (15).
+`OPENSRC_MIDTERM_FULL_SCORE` (10), `OPENSRC_MIDTERM_PENALTY` (2.5, 팀당 4칸 기준), `OPENSRC_MIDTERM_CACHE_SECONDS` (15).
 
 ## 센서 가동 판정과 이름 정규화
 
@@ -52,7 +52,8 @@
 
 - 실시간 ON/OFF: 측정 데이터(`sensor_sensor_data.sensing_time`)가 `OPENSRC_SENSOR_ONLINE_MINUTES`(10분) 안이거나,
   IP 기록(`sensor_ip_db.time`)이 `OPENSRC_SENSOR_IP_ONLINE_MINUTES`(70분) 안이면 ON. IP는 60분마다 오므로 따로 기준을 둔다.
-  카드의 "마지막 수신" 뒤에 (IP)가 붙으면 측정 데이터 없이 IP만 들어오는 센서다.
+  학생 앱이 그 센서의 BLE 데이터(rssi 유효)를 10분 안에 올린 경우도 ON이다 (모바일 수신).
+  카드의 "마지막 수신" 뒤 (IP)·(모바일)은 가장 최근 수신의 출처다. 칸 채점의 "가동" 판정은 WiFi 수신(측정·IP)만 본다.
 - 채점용 가동: 해당 1시간 칸 안에 두 테이블 중 어디든 수신이 1건이라도 있으면 그 칸에서 "가동".
 
 ## 칸 인정 로직 (`opensrc/grading.py`)
@@ -65,7 +66,7 @@
 4. 가동 센서 중 유효 데이터가 없는 것이 있으면 **누락(빨강)**.
 5. 유효 데이터가 2건 이상인데 위경도가 전부 같으면, 또는 가동 센서가 0대면 **검토 필요(노랑)** (자동 불인정 아님, TA 확인).
 6. 아직 시작 전 칸은 **예정(회색)**, 진행 중인 칸은 **진행 중(하늘색)** 으로 현재까지의 상태를 보여준다.
-7. 점수 = 10 − 2 × 누락 칸 (최저 0). 검토 필요 칸은 점수에서 인정으로 센다. 예정·진행 중 칸이 남아 있으면 "잠정".
+7. 점수 = 10 − 2.5 × 누락 칸 (최저 0, 팀당 4칸이라 모두 누락이면 0점). 검토 필요 칸은 점수에서 인정으로 센다. 예정·진행 중 칸이 남아 있으면 "잠정".
 
 ## 테스트
 

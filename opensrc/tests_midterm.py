@@ -22,7 +22,7 @@ def at(date, hour, minute=0):
 
 MIDTERM_SETTINGS = dict(OPENSRC_TEAM_COUNT=9, OPENSRC_SLOT_HOURS=range(9, 18), OPENSRC_SENSOR_ONLINE_MINUTES=10,
                         OPENSRC_SENSOR_IP_ONLINE_MINUTES=70,
-                        OPENSRC_MIDTERM_FULL_SCORE=10, OPENSRC_MIDTERM_PENALTY=2, OPENSRC_MIDTERM_CACHE_SECONDS=0)
+                        OPENSRC_MIDTERM_FULL_SCORE=10.0, OPENSRC_MIDTERM_PENALTY=2.5, OPENSRC_MIDTERM_CACHE_SECONDS=0)
 
 
 class NormalizeTests(TestCase):
@@ -94,6 +94,22 @@ class GradingTests(TestCase):
         self.assertEqual(by[3]['last_data'], '2026-09-28 12:00:00')
         self.assertEqual((by[2]['last_source'], by[2]['last_ip']), ('data', None))
         self.assertIsNone(by[5]['last_seen'])
+
+    def test_realtime_status_from_student_uploads(self):
+        ago = lambda minutes: self.now - datetime.timedelta(minutes=minutes)
+        self.lab(5, ago(60 * 24))                                         # WiFi 수신은 하루 전이 마지막
+        self.upload(7, ago(5), sensor='Opensrc_Team5', rssi=-70, lat=0, lon=0)  # 다른 팀이 올려도, 위경도 0이어도 ON
+        self.upload(2, ago(15), sensor='opensrc_team3', rssi=-60)         # 10분 밖 → OFF (마지막 수신으로만 표시)
+        self.upload(2, ago(1), sensor='opensrc_team4', rssi=None)        # rssi 없음 → 수신 증거 아님
+        self.upload(2, ago(1), sensor='opensrc_team4', rssi=0)           # rssi 0 → 수신 증거 아님
+        self.upload(2, ago(1), sensor='team2 sensor', rssi=-60)          # 캠퍼스 센서가 아님
+        self.upload(2, ago(1), sensor='opensrc_team2', rssi=-60, source='test')  # 4주차 행
+        by = {r['number']: r for r in grading.sensor_status(self.sensors, self.now)}
+        self.assertEqual({n: by[n]['online'] for n in by}, {1: False, 2: False, 3: False, 4: False, 5: True})
+        self.assertEqual((by[5]['last_source'], by[5]['last_mobile']), ('mobile', '2026-10-28 11:55:00'))
+        self.assertEqual((by[3]['last_source'], by[3]['last_mobile']), ('mobile', '2026-10-28 11:45:00'))
+        self.assertIsNone(by[4]['last_mobile'])
+        self.assertIsNone(by[2]['last_seen'])
 
     # --- 유효 데이터·센서 대응 ---------------------------------------------
     def test_valid_row_rules(self):
@@ -180,9 +196,10 @@ class GradingTests(TestCase):
 
     # --- 점수 ----------------------------------------------------------------
     def test_scores(self):
-        self.assertEqual(grading.score(0), 10)
-        self.assertEqual(grading.score(3), 4)
-        self.assertEqual(grading.score(6), 0)
+        # 팀당 4칸, 누락 1칸당 -2.5점. 정수 점수는 int로 (화면에 '10.0'이 아니라 '10')
+        self.assertEqual([grading.score(k) for k in range(6)], [10, 7.5, 5, 2.5, 0, 0])
+        self.assertIsInstance(grading.score(0), int)
+        self.assertIsInstance(grading.score(1), float)
 
     def test_evaluate_grid_and_team_summary(self):
         day2 = DAY + datetime.timedelta(days=1)
@@ -213,7 +230,7 @@ class GradingTests(TestCase):
         self.assertEqual(len(teams), 9)
         t3 = teams[3]
         self.assertEqual((t3['slots'], t3['ok'], t3['missing'], t3['remaining'], t3['score'], t3['final']),
-                         (4, 1, 1, 2, 8, False))
+                         (4, 1, 1, 2, 7.5, False))
         self.assertEqual((teams[5]['slots'], teams[5]['score'], teams[5]['final']), (1, 10, False))
         self.assertEqual((teams[9]['slots'], teams[9]['score'], teams[9]['final']), (0, 10, True))
 
@@ -229,6 +246,15 @@ class GradingTests(TestCase):
         slot = next(s for s in data['slots'] if s['hour'] == 10)
         self.assertEqual(slot['status'], 'review')  # 가동 센서 없음
         self.assertEqual(slot['online'], [])
+
+
+class DefaultScoringSettingsTests(TestCase):
+    """덮어쓰기 없이 실제 settings 기본값: 팀당 4칸, 10점 만점, 누락 1칸당 -2.5점"""
+
+    def test_four_slot_rule(self):
+        from django.conf import settings
+        self.assertEqual((settings.OPENSRC_MIDTERM_FULL_SCORE, settings.OPENSRC_MIDTERM_PENALTY), (10, 2.5))
+        self.assertEqual([grading.score(k) for k in range(5)], [10, 7.5, 5, 2.5, 0])
 
 
 @override_settings(**MIDTERM_SETTINGS)

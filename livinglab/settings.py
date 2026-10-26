@@ -172,8 +172,9 @@ OPENSRC_SENSOR_ONLINE_MINUTES = int(os.getenv('OPENSRC_SENSOR_ONLINE_MINUTES', '
 # IP 기록(sensor_ip_db)만으로 ON 판정할 때의 기준. 센서는 IP를 60분마다 보내므로 여유를 두고 70분.
 OPENSRC_SENSOR_IP_ONLINE_MINUTES = int(os.getenv('OPENSRC_SENSOR_IP_ONLINE_MINUTES', '70'))
 # 채점: 만점에서 누락 칸당 감점, 최저 0점
-OPENSRC_MIDTERM_FULL_SCORE = int(os.getenv('OPENSRC_MIDTERM_FULL_SCORE', '10'))
-OPENSRC_MIDTERM_PENALTY = int(os.getenv('OPENSRC_MIDTERM_PENALTY', '2'))
+# 팀당 4칸(10/29~11/1): 4칸 모두 인정이면 10점, 누락 1칸당 -2.5점 → 4칸 모두 누락이면 0점
+OPENSRC_MIDTERM_FULL_SCORE = float(os.getenv('OPENSRC_MIDTERM_FULL_SCORE', '10'))
+OPENSRC_MIDTERM_PENALTY = float(os.getenv('OPENSRC_MIDTERM_PENALTY', '2.5'))
 # 대시보드 API 결과 캐시(초). 45칸 × livinglab 조회를 폴링마다 반복하지 않도록 한다.
 OPENSRC_MIDTERM_CACHE_SECONDS = int(os.getenv('OPENSRC_MIDTERM_CACHE_SECONDS', '15'))
 # 수집 기간 날짜와 시간대별 담당 팀, 캠퍼스 센서 목록은 admin(수집 날짜 / 시간대 배정 / 캠퍼스 센서)에서 입력한다.

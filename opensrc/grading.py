@@ -16,6 +16,7 @@
 import datetime
 
 from django.conf import settings
+from django.db.models import Max
 from django.utils import timezone
 
 from sensor.models import IpDb, SensorData
@@ -114,19 +115,44 @@ def last_receptions(sensor):
     return _from_epoch(last_data), _from_epoch(float(last_ip) if last_ip is not None else None)
 
 
-def sensor_status(sensors, now):
-    """실시간 ON/OFF.
+def last_mobile_receptions(sensors, since):
+    """학생 앱이 [since, 지금) 사이에 올린 BLE 수신 중, 캠퍼스 센서별 최신 서버 수신 시각 {번호: datetime}.
 
-    측정 데이터가 최근 OPENSRC_SENSOR_ONLINE_MINUTES(10분) 안에 있거나, IP 기록이 최근
-    OPENSRC_SENSOR_IP_ONLINE_MINUTES(70분) 안에 있으면 ON. 측정 프로그램이 멈추고 IP만
-    60분마다 보내는 센서(캠퍼스 센서 3·4 = sensor 31·32)도 켜져 있으면 ON 으로 보이게 하려는 것.
+    rssi가 유효한(-100~0, 0 아님) 행만 센다 — 폰이 실제로 광고 패킷을 받았다는 증거라서.
+    (센서명, MAC) 조합별로 DB에서 먼저 묶어 가져오므로 업로드가 많아도 Python으로 옮기는 행은 수십 개다.
+    """
+    groups = (Submission.objects
+              .filter(source=Submission.SOURCE_UPLOAD, received_at__gte=since,
+                      rssi__gte=RSSI_MIN, rssi__lte=RSSI_MAX)
+              .exclude(rssi=0)
+              .order_by()
+              .values('sensor', 'mac')
+              .annotate(last=Max('received_at')))
+    latest = {}
+    for g in groups:
+        s = match_sensor(sensors, g['mac'], g['sensor'])
+        if s is not None and (s.number not in latest or g['last'] > latest[s.number]):
+            latest[s.number] = g['last']
+    return latest
+
+
+def sensor_status(sensors, now):
+    """실시간 ON/OFF. 아래 중 하나라도 맞으면 ON.
+
+    - 센서가 WiFi로 보낸 측정 데이터가 최근 OPENSRC_SENSOR_ONLINE_MINUTES(10분) 안
+    - 센서가 WiFi로 보낸 IP 기록이 최근 OPENSRC_SENSOR_IP_ONLINE_MINUTES(70분) 안 (IP는 60분 주기)
+    - 학생 앱이 그 센서의 BLE 데이터를 최근 OPENSRC_SENSOR_ONLINE_MINUTES(10분) 안에 올림 (모바일 수신)
+    채점의 칸별 "가동" 판정은 이와 별개로 WiFi 수신(측정·IP)만 본다.
     """
     data_threshold = now - datetime.timedelta(minutes=settings.OPENSRC_SENSOR_ONLINE_MINUTES)
     ip_threshold = now - datetime.timedelta(minutes=settings.OPENSRC_SENSOR_IP_ONLINE_MINUTES)
+    mobile = last_mobile_receptions(sensors, min(data_threshold, ip_threshold))
     rows = []
     for s in sensors:
         last_data, last_ip = last_receptions(s)
-        candidates = [(t, src) for t, src in ((last_data, 'data'), (last_ip, 'ip')) if t is not None]
+        last_mobile = mobile.get(s.number)
+        candidates = [(t, src) for t, src in ((last_data, 'data'), (last_ip, 'ip'), (last_mobile, 'mobile'))
+                      if t is not None]
         last, source = max(candidates) if candidates else (None, None)
         rows.append({
             'number': s.number,
@@ -134,11 +160,14 @@ def sensor_status(sensors, now):
             'mac': s.ble_mac,
             'lab_sensor': s.lab_sensor,
             'location': s.location,
-            'online': bool((last_data and last_data >= data_threshold) or (last_ip and last_ip >= ip_threshold)),
+            'online': bool((last_data and last_data >= data_threshold)
+                           or (last_ip and last_ip >= ip_threshold)
+                           or (last_mobile and last_mobile >= data_threshold)),
             'last_seen': fmt(last),
             'last_source': source,
             'last_data': fmt(last_data),
             'last_ip': fmt(last_ip),
+            'last_mobile': fmt(last_mobile),
         })
     return rows
 
@@ -253,8 +282,13 @@ def evaluate_slot(date, hour, assignment, sensors, now):
     return result
 
 
+def number(value):
+    """10.0 → 10, 7.5 → 7.5 (화면·CSV에 '10.0'이 찍히지 않게)"""
+    return int(value) if float(value).is_integer() else value
+
+
 def score(missing_count):
-    return max(0, settings.OPENSRC_MIDTERM_FULL_SCORE - settings.OPENSRC_MIDTERM_PENALTY * missing_count)
+    return number(max(0.0, settings.OPENSRC_MIDTERM_FULL_SCORE - settings.OPENSRC_MIDTERM_PENALTY * missing_count))
 
 
 def team_summary(slots):
@@ -288,8 +322,8 @@ def evaluate(now=None):
         'timezone': str(tz()),
         'online_minutes': settings.OPENSRC_SENSOR_ONLINE_MINUTES,
         'ip_online_minutes': settings.OPENSRC_SENSOR_IP_ONLINE_MINUTES,
-        'full_score': settings.OPENSRC_MIDTERM_FULL_SCORE,
-        'penalty': settings.OPENSRC_MIDTERM_PENALTY,
+        'full_score': number(settings.OPENSRC_MIDTERM_FULL_SCORE),
+        'penalty': number(settings.OPENSRC_MIDTERM_PENALTY),
         'dates': [d.isoformat() for d in dates],
         'hours': hours,
         'labels': {h: slot_label(h) for h in hours},
