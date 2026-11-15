@@ -1,10 +1,17 @@
 import datetime
+import fcntl
 import json
+import os
+import tempfile
 import time
+from unittest import mock
 
+from django.core.cache import caches
+from django.db import connection
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
+from sensor import query_guard
 from sensor.models import SensorData, SensorLocation
 
 from .models import Submission
@@ -159,6 +166,7 @@ class TeamDataApiTests(TestCase):
         return s
 
     def setUp(self):
+        caches['api_throttle'].clear()  # 팀당 분당 호출 제한 카운터
         self.make('Team 1', '2026-10-01 09:00:00', temp=20.0)
         self.make('Team 1', '2026-10-02 23:30:00', temp=21.0)
         self.make('Team 1', '2026-10-03 08:00:00', temp=22.0)
@@ -249,12 +257,17 @@ class LabDataApiTests(TestCase):
         return self.client.get(self.url, params)
 
     def setUp(self):
+        caches['api_throttle'].clear()
+        self.slot_dir = tempfile.mkdtemp()
+        patcher = override_settings(HEAVY_QUERY_SLOT_DIR=self.slot_dir)
+        patcher.enable()
+        self.addCleanup(patcher.disable)
         SensorLocation.objects.create(sensor='sensor 01', latitude=36.626906, longitude=127.457722)
 
-    def test_default_window_is_last_14_days(self):
+    def test_default_window_is_last_7_days(self):
         now = time.time()
         self.lab(now - 86400, temperature=21.0)
-        self.lab(now - 20 * 86400, temperature=99.0)                 # 14일 밖
+        self.lab(now - 8 * 86400, temperature=99.0)                  # 7일 밖
         self.lab(now - 86400, sensor='sensor 02', temperature=77.0)  # 다른 센서
         payload = self.get().json()
         self.assertEqual((payload['source'], payload['sensor'], payload['count']), ('lab', 'sensor 01', 1))
@@ -275,13 +288,16 @@ class LabDataApiTests(TestCase):
         self.assertEqual((rows[1]['temp'], rows[1]['co2']), (-50.0, 0))
         self.assertEqual(rows[1]['timestamp'], self.kst('2026-09-11 12:00:00') + 0.25)
 
-        # end만 주면 그 시점부터 14일 전까지
+        # end만 주면 그 시점부터 7일 전까지
         self.assertEqual(self.get(end='2026-09-12').json()['count'], 3)
+        # end 날짜는 그날 끝(09-18 00:00)까지라 09-11 00:00 이후 두 행만
+        self.assertEqual(self.get(end='2026-09-17').json()['count'], 2)
 
     def test_span_limit_and_bad_dates(self):
-        r = self.get(start='2026-08-01', end='2026-09-30')
+        r = self.get(start='2026-09-01', end='2026-09-08')  # end 날짜는 그날 끝까지라 8일
         self.assertEqual(r.status_code, 400)
-        self.assertIn('31일', r.json()['message'])
+        self.assertIn('7일', r.json()['message'])
+        self.assertEqual(self.get(start='2026-09-01', end='2026-09-07').status_code, 200)
         r = self.get(start='09-01')
         self.assertEqual(r.status_code, 400)
         self.assertIn('start', r.json()['message'])
@@ -303,6 +319,47 @@ class LabDataApiTests(TestCase):
         lines = b''.join(r.streaming_content).decode('utf-8-sig').strip().splitlines()
         self.assertEqual(lines[0], 'received_at,sensor,mac,temp,co2,timestamp,lat,lon,sender')
         self.assertTrue(lines[1].startswith('2026-09-10 09:00:00,sensor 01,D8:3A:DD:00:00:01,21.5,612,'))
+
+    @override_settings(OPENSRC_DATA_RATE_PER_MIN=3)
+    def test_rate_limit_per_team(self):
+        for _ in range(3):
+            self.assertEqual(self.get().status_code, 200)
+        r = self.get()
+        self.assertEqual(r.status_code, 429)
+        self.assertIn('1분에 3회', r.json()['message'])
+        self.assertTrue(1 <= int(r['Retry-After']) <= 61)
+        # source=team도 같은 한도를 쓰고, 다른 팀은 영향받지 않는다
+        self.assertEqual(self.get(source='team').status_code, 429)
+        self.assertEqual(self.get(key='opensrc-team 5').status_code, 200)
+
+    def test_busy_when_all_query_slots_are_taken(self):
+        held = []
+        for i in range(2):
+            fd = os.open(os.path.join(self.slot_dir, f'slot{i}.lock'), os.O_RDWR | os.O_CREAT)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held.append(fd)
+        try:
+            r = self.get()
+            self.assertEqual(r.status_code, 503)
+            self.assertEqual(r['Retry-After'], '2')
+            # 연구실 센서 테이블을 안 읽는 source=team은 자리와 상관없다
+            self.assertEqual(self.get(source='team').status_code, 200)
+        finally:
+            for fd in held:
+                os.close(fd)
+        self.assertEqual(self.get().status_code, 200)
+
+    def test_query_timeout_becomes_503(self):
+        try:
+            with query_guard.statement_timeout(50):
+                with connection.cursor() as cur:
+                    cur.execute('SELECT pg_sleep(1)')
+        except Exception as e:
+            canceled = e
+        with mock.patch('opensrc.team_views.statement_timeout', side_effect=canceled):
+            r = self.get()
+        self.assertEqual(r.status_code, 503)
+        self.assertIn('시간이 초과', r.json()['message'])
 
     def test_team_mode_unchanged(self):
         # source가 없거나 team이면 기존 팀 데이터 응답 형식 그대로

@@ -64,12 +64,14 @@ class _Echo:
 
 
 def csv_response(header, queryset, serialize, filename):
+    """queryset이면 2,000행씩 끊어 읽으며 내보내고, 이미 읽어 둔 리스트도 받는다."""
     writer = csv.writer(_Echo())
+    source = queryset.iterator(chunk_size=2000) if hasattr(queryset, 'iterator') else queryset
 
     def rows():
         yield '﻿'  # 엑셀에서 한글이 깨지지 않도록 BOM
         yield writer.writerow(header)
-        for obj in queryset.iterator(chunk_size=2000):
+        for obj in source:
             d = serialize(obj)
             yield writer.writerow([d[h] for h in header])
 

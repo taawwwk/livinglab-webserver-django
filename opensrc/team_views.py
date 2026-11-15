@@ -10,6 +10,7 @@ import re
 import time
 
 from django.conf import settings
+from django.db import OperationalError
 from django.db.models import Count, Max, Q
 from django.http import JsonResponse
 from django.shortcuts import render
@@ -18,6 +19,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
 from sensor.models import SensorData, SensorLocation
+from sensor.query_guard import is_query_canceled, query_slot, rate_limited, statement_timeout
 
 from .common import client_ip, csv_response, fail, get, load_body, ok, to_number
 from .models import Submission
@@ -285,6 +287,12 @@ def _data_row(v):
     }
 
 
+def _retry_later(message, http_status, retry_after):
+    resp = fail(message, http_status)
+    resp['Retry-After'] = str(retry_after)
+    return resp
+
+
 def _parse_bound(value, is_end):
     """KST 문자열 → aware datetime. 날짜만 주면 end는 그날 끝까지 포함한다."""
     text = str(value).strip()
@@ -305,6 +313,13 @@ def data(request):
     team = team_for_key(request.GET.get('key'))
     if team is None:
         return fail('key가 올바르지 않습니다 (팀별로 발급된 key를 사용하세요)')
+
+    # 팀 key가 강의자료에 공개돼 있으므로 key 하나로 서버를 두드리지 못하게 한다
+    per_minute = settings.OPENSRC_DATA_RATE_PER_MIN
+    retry_after = rate_limited('opensrc_data', team, per_minute)
+    if retry_after:
+        return _retry_later(f'호출이 너무 잦습니다. 팀당 1분에 {per_minute}회까지입니다. '
+                            f'{retry_after}초 뒤에 다시 요청하세요', 429, retry_after)
 
     source = _normalize(request.GET.get('source'))
     if source == 'lab':
@@ -351,9 +366,11 @@ def data(request):
 # 습도·AQI·TVOC는 연구실 센서가 측정하지 않아 내보내지 않는다.
 LAB_COLUMNS = ['sensor', 'mac', 'receiver', 'temperature', 'co2', 'sensing_time']
 LAB_HEADER = ['received_at', 'sensor', 'mac', 'temp', 'co2', 'timestamp', 'lat', 'lon', 'sender']
-# 10초 간격이라 하루 8,640행. 기간이 길면 JSON을 메모리에 다 올리게 되므로 상한을 둔다.
-LAB_DEFAULT_DAYS = 14
-LAB_MAX_DAYS = 31
+# 10초 간격이라 하루 8,640행. 응답을 메모리에 다 올리므로 기간 상한을 둔다.
+# 2026-11-15 실측(센서 1대): 31일 = 25만 행·JSON 55 MB·4.4초·worker 메모리 270 MB → 4건만 겹쳐도
+# worker 4개가 다 묶여 센서 수신이 멈췄다. 7일이면 약 6만 행·1초 남짓이다.
+LAB_DEFAULT_DAYS = 7
+LAB_MAX_DAYS = 7
 
 
 def _lab_row(v, lat, lon):
@@ -401,12 +418,25 @@ def _lab_data(request, team):
           .order_by('sensing_time')
           .values(*LAB_COLUMNS))
 
+    # sensor_sensor_data 조회는 텀 프로젝트 조회 API와 같은 동시 실행 자리·시간 상한 안에서만 한다
+    with query_slot() as acquired:
+        if not acquired:
+            return _retry_later('다른 조회가 처리 중입니다. 잠시 후 다시 요청하세요', 503, 2)
+        try:
+            with statement_timeout():
+                values = list(qs)
+        except OperationalError as e:
+            if not is_query_canceled(e):
+                raise
+            logger.warning('opensrc lab data timeout team=%s sensor=%s', team, sensor)
+            return _retry_later('조회 시간이 초과되었습니다. 기간을 줄여서 다시 요청하세요', 503, 5)
+
     def row(v):
         return _lab_row(v, lat, lon)
 
     if (request.GET.get('format') or 'json').lower() == 'csv':
         filename = f'opensrc_lab_{sensor}.csv'.replace(' ', '_')
-        return csv_response(LAB_HEADER, qs, row, filename)
+        return csv_response(LAB_HEADER, values, row, filename)
 
-    rows = [row(v) for v in qs.iterator(chunk_size=2000)]
+    rows = [row(v) for v in values]
     return ok({'source': 'lab', 'sensor': sensor, 'count': len(rows), 'data': rows})

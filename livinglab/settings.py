@@ -161,6 +161,8 @@ OPENSRC_LAB_SENSOR_BY_TEAM = {
     'Team 8': 'sensor 15',
     'Team 9': 'sensor 04',
 }
+# 6주차 data API의 팀당 분당 호출 횟수 (source=team, lab 합산). 키가 강의자료에 공개돼 있어 폭주를 막는다.
+OPENSRC_DATA_RATE_PER_MIN = int(os.getenv('OPENSRC_DATA_RATE_PER_MIN', '10'))
 # 위 매핑에 없는 팀일 때 쓰는 기본 센서
 OPENSRC_LAB_SENSOR = os.getenv('OPENSRC_LAB_SENSOR', 'sensor 01')
 
@@ -187,6 +189,26 @@ SHOP_API_KEYS = [k.strip() for k in os.getenv('SHOP_API_KEYS', '').split(',') if
 SHOP_POST_RATE = os.getenv('SHOP_POST_RATE', '60/min')
 SHOP_THROTTLE_CACHE = 'shopsense_throttle'
 
+# 센서 원시 데이터 조회 API (GET /sensor/api/history, sensor/history.py) — 텀 프로젝트 팀용.
+# 키는 .env의 SENSOR_API_KEYS에 "팀이름:키,팀이름:키" 형식으로만 둔다. 비어 있으면 모든 요청을 거부한다.
+SENSOR_API_KEYS = dict(
+    pair.strip().split(':', 1) for pair in os.getenv('SENSOR_API_KEYS', '').split(',') if ':' in pair
+)
+# 키당 호출 횟수 (DRF 형식). 한 번에 최대 5,000행이라 분당 30회면 센서 1대 1주일치를 1분 안에 받는다.
+SENSOR_HISTORY_RATE = os.getenv('SENSOR_HISTORY_RATE', '30/min')
+SENSOR_HISTORY_MAX_DAYS = 7
+SENSOR_HISTORY_DEFAULT_LIMIT = 1000
+SENSOR_HISTORY_MAX_LIMIT = 5000
+
+# sensor_sensor_data를 읽는 공개 API(위 조회 API, 6주차 source=lab)의 공통 보호 장치 (sensor/query_guard.py).
+# 모든 API를 합친 동시 실행 상한. gunicorn worker 4개 중 나머지는 센서 수신용으로 남긴다.
+HEAVY_QUERY_MAX_CONCURRENT = int(os.getenv('HEAVY_QUERY_MAX_CONCURRENT', '2'))
+# 요청 하나의 DB 쿼리 시간 상한(ms). 실데이터에서 센서 1대·7일·5,000행 조회는 20~90 ms.
+HEAVY_QUERY_TIMEOUT_MS = int(os.getenv('HEAVY_QUERY_TIMEOUT_MS', '3000'))
+HEAVY_QUERY_SLOT_DIR = os.getenv('HEAVY_QUERY_SLOT_DIR', '/tmp/heavy_query_slots')
+# 호출 횟수 카운터. worker들이 같은 값을 보도록 파일 캐시를 쓴다 (아래 CACHES).
+API_THROTTLE_CACHE = 'api_throttle'
+
 CACHES = {
     # 기존과 같은 기본값 (명시만 함)
     'default': {
@@ -197,5 +219,9 @@ CACHES = {
     SHOP_THROTTLE_CACHE: {
         'BACKEND': 'django.core.cache.backends.filebased.FileBasedCache',
         'LOCATION': '/tmp/shopsense_throttle',
+    },
+    API_THROTTLE_CACHE: {
+        'BACKEND': 'django.core.cache.backends.filebased.FileBasedCache',
+        'LOCATION': '/tmp/api_throttle',
     },
 }
