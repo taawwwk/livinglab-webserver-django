@@ -191,6 +191,7 @@ SHOP_THROTTLE_CACHE = 'shopsense_throttle'
 
 # 센서 원시 데이터 조회 API (GET /sensor/api/history, sensor/history.py) — 텀 프로젝트 팀용.
 # 키는 .env의 SENSOR_API_KEYS에 "팀이름:키,팀이름:키" 형식으로만 둔다. 비어 있으면 모든 요청을 거부한다.
+# 2026-11-16부터 실습 때 쓰던 팀 key(opensrc-team N)를 그대로 쓴다. 공백·대소문자 차이는 무시한다.
 SENSOR_API_KEYS = dict(
     pair.strip().split(':', 1) for pair in os.getenv('SENSOR_API_KEYS', '').split(',') if ':' in pair
 )

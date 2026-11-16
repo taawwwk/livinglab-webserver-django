@@ -12,7 +12,7 @@ from . import history, query_guard
 from .models import SensorData, SensorLocation
 
 KST = datetime.timezone(datetime.timedelta(hours=9))
-KEYS = {'Team 1': 'key-one', 'Team 2': 'key-two'}
+KEYS = {'Team 1': 'key-one', 'Team 2': 'key-two', 'Team 3': 'opensrc-team 3'}
 
 
 def epoch(text):
@@ -49,6 +49,11 @@ class HistoryAuthTests(HistoryTestBase):
     def test_wrong_key_is_401(self):
         r = self.get(key='nope', sensor='sensor 01', start='2026-11-01')
         self.assertEqual(r.status_code, 401)
+
+    def test_key_ignores_spaces_and_case(self):
+        for key in ('opensrc-team 3', 'OPENSRC-TEAM3', ' opensrc-team  3 '):
+            self.assertEqual(self.get(key=key, sensor='sensor 01', start='2026-11-01').status_code, 200, key)
+        self.assertEqual(self.get(key='opensrc-team 4', sensor='sensor 01', start='2026-11-01').status_code, 401)
 
     @override_settings(SENSOR_API_KEYS={})
     def test_no_keys_configured_rejects_everyone(self):

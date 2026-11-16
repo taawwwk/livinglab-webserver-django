@@ -55,12 +55,17 @@ class APIKeyClient:
         return f'history-key:{self.key_id}'
 
 
+def _normalize_key(value):
+    # 실습 때 쓰던 팀 key('opensrc-team 1')를 그대로 쓰므로, 6주차 API처럼 공백·대소문자 차이는 봐준다
+    return ''.join(value.split()).lower().encode()
+
+
 def match_api_key(given):
     """SENSOR_API_KEYS({이름: 키}) 중 일치하는 키의 이름. 타이밍 차이가 나지 않도록 전부 비교한다."""
     matched = None
-    given_bytes = given.encode()
+    given_bytes = _normalize_key(given)
     for name, key in settings.SENSOR_API_KEYS.items():
-        if hmac.compare_digest(given_bytes, key.encode()):
+        if hmac.compare_digest(given_bytes, _normalize_key(key)):
             matched = name
     return matched
 
