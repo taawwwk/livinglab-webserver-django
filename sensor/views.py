@@ -137,16 +137,18 @@ def receive_sensor_data(request):
                 }
             )
         elif mode == 'mobile':
-            MobileCheckDb.objects.update_or_create(
-                sensor=sensor,
-                defaults={
-                    'temperature': int(temp),
-                    'co2': co2,
-                    'rssi': int(rssi) if rssi else -100,
-                    'receiver': sender,
-                    'sensing_time': sensing_time,
-                }
-            )
+            # 폰이 서버 중단 뒤 모아 둔 데이터를 늦게 보내면 지금 값보다 오래된 측정이 올 수 있다.
+            # 원시 데이터는 위에서 그대로 저장하고, 지도용 최신 스냅샷은 더 새 측정일 때만 바꾼다.
+            snapshot = {
+                'temperature': int(temp),
+                'co2': co2,
+                'rssi': int(rssi) if rssi else -100,
+                'receiver': sender,
+                'sensing_time': sensing_time,
+            }
+            current = MobileCheckDb.objects.filter(sensor=sensor)
+            if not current.filter(sensing_time__lte=sensing_time).update(**snapshot) and not current.exists():
+                MobileCheckDb.objects.create(sensor=sensor, **snapshot)
 
         return JsonResponse({'status': 'success', 'message': 'Data received', 'id': data.id})
 

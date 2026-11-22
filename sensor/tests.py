@@ -2,7 +2,7 @@ import datetime
 
 from django.test import TestCase
 
-from .models import IpDb, SensorData
+from .models import IpDb, MobileCheckDb, SensorData
 
 KST = datetime.timezone(datetime.timedelta(hours=9))
 
@@ -62,3 +62,31 @@ class SensorIpsPageTests(TestCase):
 
     def test_empty(self):
         self.assertContains(self.client.get(self.url), 'IP 기록이 없습니다.')
+
+
+class MobileSnapshotTests(TestCase):
+    def send(self, when, temp, mode='mobile'):
+        return self.client.get('/sensor/sensing/', {
+            'mac': 'AA', 'sensor': 'sensor 5', 'sender': 'phone-uuid', 'mode': mode,
+            'temp': temp, 'co2': 420, 'time': when, 'rssi': -70,
+        })
+
+    def test_late_older_upload_is_stored_but_does_not_replace_snapshot(self):
+        self.assertEqual(self.send(2000, 21).status_code, 200)
+        self.assertEqual(self.send(1000, 18).status_code, 200)  # 서버 중단 뒤 늦게 온 예전 측정
+        self.assertEqual(SensorData.objects.filter(sensor='sensor 05', mode='mobile').count(), 2)
+        snap = MobileCheckDb.objects.get(sensor='sensor 05')
+        self.assertEqual((snap.sensing_time, snap.temperature), (2000, 21))
+
+    def test_newer_upload_replaces_snapshot(self):
+        self.send(1000, 18)
+        self.send(2000, 21)
+        snap = MobileCheckDb.objects.get(sensor='sensor 05')
+        self.assertEqual((snap.sensing_time, snap.temperature, snap.rssi), (2000, 21, -70))
+
+    def test_duplicate_snapshot_rows_do_not_break_upload(self):
+        for t in (500, 600):
+            MobileCheckDb.objects.create(sensor='sensor 05', temperature=1, co2=1, rssi=-1, receiver='x',
+                                         sensing_time=t)
+        self.assertEqual(self.send(2000, 21).status_code, 200)
+        self.assertEqual(set(MobileCheckDb.objects.values_list('sensing_time', flat=True)), {2000})
