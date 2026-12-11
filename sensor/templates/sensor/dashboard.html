@@ -208,13 +208,35 @@
       markers = [];
     }
 
+    // API의 time 문자열('Fri Dec 11 16:18:17 2026', 서버 기준 한국 시간)을 비교용 숫자로 바꾼다.
+    // 브라우저마다 Date.parse가 이 형식을 다르게 읽을 수 있어 직접 나눠서 읽는다.
+    const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    function itemTime(item) {
+      const m = /^\w{3} (\w{3}) +(\d+) (\d+):(\d+):(\d+) (\d{4})$/.exec(String(item.time).trim());
+      if (!m || MONTHS.indexOf(m[1]) < 0) return 0;
+      return new Date(+m[6], MONTHS.indexOf(m[1]), +m[2], +m[3], +m[4], +m[5]).getTime();
+    }
+
+    // '전체'에서는 같은 센서의 direct·mobile 항목이 같은 좌표에 겹친다.
+    // 나중에 그린 마커가 위를 덮어 오래된 회색 마커가 최신 마커를 가리므로, 센서마다 가장 최근 측정 하나만 그린다.
+    function latestPerSensor(items) {
+      const latest = new Map();
+      items.forEach(item => {
+        const prev = latest.get(item.sensor);
+        if (!prev || itemTime(item) > itemTime(prev)) latest.set(item.sensor, item);
+      });
+      return Array.from(latest.values());
+    }
+
     function renderMarkers() {
       if (!map) return;
       clearMarkers();
       const modeFilter = document.getElementById('mode-filter').value;
+      const items = modeFilter === 'all'
+        ? latestPerSensor(mapData)
+        : mapData.filter(item => item.mode === modeFilter);
 
-      mapData.forEach(item => {
-        if (modeFilter !== 'all' && item.mode !== modeFilter) return;
+      items.forEach(item => {
         const color = markerColor(item);
         const label = extractNumber(item.sensor);
         const marker = new naver.maps.Marker({
