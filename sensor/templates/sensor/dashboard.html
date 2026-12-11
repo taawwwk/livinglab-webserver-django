@@ -11,6 +11,8 @@
   <style>
     html, body { font-family: 'Noto Sans KR', system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue','Apple SD Gothic Neo','Malgun Gothic','Segoe UI Emoji'; }
     .sensor-marker { display:flex; align-items:center; justify-content:center; width:34px; height:34px; border-radius:9999px; color:#fff; font-size:12px; font-weight:700; box-shadow:0 2px 6px rgba(0,0,0,.25); border:2px solid #fff; }
+    /* 위치만 있고 받은 데이터가 없는 센서: 흰 바탕 + 회색 점선 테두리 */
+    .sensor-marker.no-data { background:#fff !important; color:#6b7280; border:2px dashed #9ca3af; box-shadow:none; }
   </style>
 </head>
 <body class="min-h-screen bg-[#f5f7f1] text-neutral-800">
@@ -168,7 +170,7 @@
   </main>
 
   <script>
-    const API_MAP = '/sensor/api/map';
+    const API_MAP = '/sensor/api/map?include_empty=1';  // 데이터 없는 센서도 위치에 표시
     const API_REALTIME = '/sensor/api/realtime';
     const API_TIMESERIES = '/sensor/api/timeseries';
 
@@ -243,12 +245,18 @@
           position: new naver.maps.LatLng(item.latitude, item.longitude),
           map: map,
           icon: {
-            content: `<div class="sensor-marker" style="background:${color}">${label}</div>`,
+            content: `<div class="sensor-marker${item.mode === 'none' ? ' no-data' : ''}" style="background:${color}">${label}</div>`,
             anchor: new naver.maps.Point(17, 17),
           },
         });
         const info = new naver.maps.InfoWindow({
-          content: `<div style="padding:8px 10px;font-size:12px;">
+          content: item.mode === 'none'
+            ? `<div style="padding:8px 10px;font-size:12px;">
+            <b>${item.sensor}</b> <span style="color:#6b7280">(데이터 없음)</span><br>
+            마지막 측정: ${item.last_data || '기록 없음'}<br>
+            마지막 IP 보고: ${item.last_ip || '기록 없음'}
+          </div>`
+            : `<div style="padding:8px 10px;font-size:12px;">
             <b>${item.sensor}</b><br>
             온도: ${item.temperature}°C<br>
             CO2: ${item.co2}ppm<br>

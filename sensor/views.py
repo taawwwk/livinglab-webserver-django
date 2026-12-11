@@ -290,7 +290,40 @@ def sensor_map(request):
         except SensorLocation.DoesNotExist:
             pass
 
+    # ?include_empty=1: 위치는 등록돼 있지만 최신 스냅샷이 하나도 없는 센서도 넣는다 (점검·수리용 지도 표시).
+    # 이 API를 1~5분마다 가져가는 외부 프로그램이 있어, 값이 비어 있는 항목은 요청할 때만 준다.
+    if request.GET.get('include_empty') in ('1', 'true', 'yes'):
+        shown = {item['sensor'] for item in result}
+        for location in SensorLocation.objects.exclude(sensor__in=shown).order_by('sensor'):
+            last_data, last_ip = _last_seen(location.sensor)
+            result.append({
+                'sensor': location.sensor,
+                'latitude': location.latitude,
+                'longitude': location.longitude,
+                'temperature': None,
+                'co2': None,
+                'time': None,
+                'fresh': False,
+                'mode': 'none',
+                'last_data': last_data,
+                'last_ip': last_ip,
+            })
+
     return Response(result)
+
+
+def _last_seen(sensor_name):
+    """센서의 마지막 측정 시각과 마지막 IP 보고 시각 (KST 'YYYY-MM-DD HH:MM', 없으면 None).
+
+    측정 데이터는 sensor를 = 대신 범위로 건다 (latest_direct_mac과 같은 이유: 오래 멈춘 센서에서
+    플래너가 전체 sensing_time 인덱스를 거꾸로 훑지 않게).
+    """
+    last = (SensorData.objects
+            .filter(sensor__gte=sensor_name, sensor__lte=sensor_name)
+            .order_by('-sensor', '-sensing_time').values_list('sensing_time', flat=True).first())
+    last_ip = IpDb.objects.filter(sensor=sensor_name).order_by('-time').values_list('time', flat=True).first()
+    fmt = lambda epoch: datetime.fromtimestamp(float(epoch), tz=KST).strftime('%Y-%m-%d %H:%M')
+    return (fmt(last) if last is not None else None), (fmt(last_ip) if last_ip is not None else None)
 
 
 @api_view(['GET'])

@@ -115,3 +115,28 @@ class MobileSnapshotTests(TestCase):
             self.assertEqual(self.send(2000, 21).status_code, 200)
         snap = MobileCheckDb.objects.get(sensor='sensor 05')
         self.assertEqual((snap.sensing_time, snap.temperature), (2000, 21))
+
+
+class SensorMapEmptyTests(TestCase):
+    def setUp(self):
+        from .models import SensorLocation
+        SensorLocation.objects.create(sensor='sensor 01', latitude=36.62, longitude=127.45)
+        SensorLocation.objects.create(sensor='sensor 11', latitude=36.63, longitude=127.46)
+        SensorCheckDb.objects.create(sensor='sensor 01', temperature=15.79, co2=900, sensing_time=epoch('2026-12-11 16:00:00'))
+        # sensor 11: 스냅샷은 없고 예전 원시 데이터와 IP 기록만 있다
+        SensorData.objects.create(sensor='sensor 11', mac='D8', receiver='pi', mode='direct', temperature=30, co2=500,
+                                  sensing_time=epoch('2025-07-02 17:07:00'))
+        IpDb.objects.create(sensor='sensor 11', ip='172.30.1.11', time=int(epoch('2026-11-07 20:43:00')))
+
+    def test_default_response_is_unchanged(self):
+        r = self.client.get('/sensor/api/map')
+        self.assertEqual([e['sensor'] for e in r.json()], ['sensor 01'])
+
+    def test_include_empty_adds_located_sensors_without_data(self):
+        r = self.client.get('/sensor/api/map', {'include_empty': '1'})
+        by = {e['sensor']: e for e in r.json()}
+        self.assertEqual(set(by), {'sensor 01', 'sensor 11'})
+        e = by['sensor 11']
+        self.assertEqual((e['mode'], e['fresh'], e['temperature'], e['co2'], e['time']), ('none', False, None, None, None))
+        self.assertEqual((e['last_data'], e['last_ip']), ('2025-07-02 17:07', '2026-11-07 20:43'))
+        self.assertEqual(by['sensor 01']['temperature'], 15.79)
