@@ -1,0 +1,6 @@
+# 앱이 쓰지 않는 작업용 폴더는 이미지에 넣지 않는다 (exports/에는 수백 MB의 데이터 추출본이 있다)
+.git
+exports/
+api_docs/
+week10_materials/
+**/__pycache__/

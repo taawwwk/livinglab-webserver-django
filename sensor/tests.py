@@ -1,8 +1,9 @@
 import datetime
 
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 
-from .models import IpDb, MobileCheckDb, SensorData
+from .models import IpDb, MobileCheckDb, SensorCheckDb, SensorData
 
 KST = datetime.timezone(datetime.timedelta(hours=9))
 
@@ -84,9 +85,33 @@ class MobileSnapshotTests(TestCase):
         snap = MobileCheckDb.objects.get(sensor='sensor 05')
         self.assertEqual((snap.sensing_time, snap.temperature, snap.rssi), (2000, 21, -70))
 
-    def test_duplicate_snapshot_rows_do_not_break_upload(self):
-        for t in (500, 600):
+    def test_one_snapshot_row_per_sensor(self):
+        MobileCheckDb.objects.create(sensor='sensor 05', temperature=1, co2=1, rssi=-1, receiver='x', sensing_time=500)
+        with self.assertRaises(IntegrityError), transaction.atomic():
             MobileCheckDb.objects.create(sensor='sensor 05', temperature=1, co2=1, rssi=-1, receiver='x',
-                                         sensing_time=t)
+                                         sensing_time=600)
         self.assertEqual(self.send(2000, 21).status_code, 200)
-        self.assertEqual(set(MobileCheckDb.objects.values_list('sensing_time', flat=True)), {2000})
+        self.assertEqual(list(MobileCheckDb.objects.values_list('sensing_time', flat=True)), [2000])
+
+    def test_snapshot_keeps_decimal_temperature(self):
+        self.send(2000, 15.789)
+        self.assertEqual(MobileCheckDb.objects.get(sensor='sensor 05').temperature, 15.79)
+        self.send(3000, 16.744, mode='direct')
+        self.assertEqual(SensorCheckDb.objects.get(sensor='sensor 05').temperature, 16.74)
+        r = self.client.get('/sensor/api/realtime')
+        self.assertEqual(r.status_code, 200)
+
+    def test_snapshot_insert_race_updates_existing_row(self):
+        # 다른 요청이 exists() 확인과 create 사이에 행을 만든 상황: create가 IntegrityError를 내도
+        # 요청은 성공하고, 더 새 측정이면 그 행을 덮어쓴다
+        from unittest import mock
+
+        def exists_then_someone_inserts():
+            MobileCheckDb.objects.create(sensor='sensor 05', temperature=1, co2=1, rssi=-1, receiver='other',
+                                         sensing_time=1000)
+            return False
+
+        with mock.patch('django.db.models.query.QuerySet.exists', side_effect=exists_then_someone_inserts):
+            self.assertEqual(self.send(2000, 21).status_code, 200)
+        snap = MobileCheckDb.objects.get(sensor='sensor 05')
+        self.assertEqual((snap.sensing_time, snap.temperature), (2000, 21))

@@ -1,6 +1,7 @@
 from django.shortcuts import render
 from django.http import JsonResponse
 from django.views.decorators.http import require_http_methods
+from django.db import IntegrityError, transaction
 from django.db.models import F, Q, Avg, Count, FloatField, ExpressionWrapper
 from django.db.models.functions import Floor
 from django.utils import timezone
@@ -126,12 +127,16 @@ def receive_sensor_data(request):
         # 센서 30여 대가 10초 주기로 올라와 INFO로 두면 로그가 이것만으로 가득 찬다
         logger.debug(f"Sensor data saved: {sensor} - temp={temp}, co2={co2}")
 
-        # 최신 상태 스냅샷 업데이트
+        # 최신 상태 스냅샷 업데이트 (지도·실시간 카드용, 센서당 1행)
+        # 예전에는 int(temp)로 저장해 15.79°C가 지도에 15로 보였다. 원시값과 같은 소수 2자리로 둔다.
+        snapshot_temp = round(temp, 2)
         if mode == 'direct':
+            # sensor가 unique라, 같은 센서 요청 두 개가 동시에 처음 들어와도 update_or_create가
+            # IntegrityError를 받아 기존 행을 갱신한다
             SensorCheckDb.objects.update_or_create(
                 sensor=sensor,
                 defaults={
-                    'temperature': int(temp),
+                    'temperature': snapshot_temp,
                     'co2': co2,
                     'sensing_time': sensing_time,
                 }
@@ -140,7 +145,7 @@ def receive_sensor_data(request):
             # 폰이 서버 중단 뒤 모아 둔 데이터를 늦게 보내면 지금 값보다 오래된 측정이 올 수 있다.
             # 원시 데이터는 위에서 그대로 저장하고, 지도용 최신 스냅샷은 더 새 측정일 때만 바꾼다.
             snapshot = {
-                'temperature': int(temp),
+                'temperature': snapshot_temp,
                 'co2': co2,
                 'rssi': int(rssi) if rssi else -100,
                 'receiver': sender,
@@ -148,7 +153,12 @@ def receive_sensor_data(request):
             }
             current = MobileCheckDb.objects.filter(sensor=sensor)
             if not current.filter(sensing_time__lte=sensing_time).update(**snapshot) and not current.exists():
-                MobileCheckDb.objects.create(sensor=sensor, **snapshot)
+                try:
+                    with transaction.atomic():
+                        MobileCheckDb.objects.create(sensor=sensor, **snapshot)
+                except IntegrityError:
+                    # 같은 센서의 다른 요청이 방금 행을 만들었다. 그 행보다 새 측정일 때만 덮어쓴다
+                    current.filter(sensing_time__lte=sensing_time).update(**snapshot)
 
         return JsonResponse({'status': 'success', 'message': 'Data received', 'id': data.id})
 

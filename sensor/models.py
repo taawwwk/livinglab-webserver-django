@@ -42,9 +42,9 @@ class IpDb(models.Model):
 
 
 class SensorCheckDb(models.Model):
-    """직접 통신(direct) 센서의 최신 상태 스냅샷"""
-    sensor = models.CharField(max_length=100)
-    temperature = models.IntegerField()
+    """직접 통신(direct) 센서의 최신 상태 스냅샷 (센서당 1행)"""
+    sensor = models.CharField(max_length=100, unique=True)
+    temperature = models.FloatField()
     co2 = models.IntegerField()
     sensing_time = models.FloatField()
 
@@ -58,9 +58,9 @@ class SensorCheckDb(models.Model):
 
 
 class MobileCheckDb(models.Model):
-    """모바일 릴레이(mobile) 센서의 최신 상태 스냅샷"""
-    sensor = models.CharField(max_length=100)
-    temperature = models.IntegerField()
+    """모바일 릴레이(mobile) 센서의 최신 상태 스냅샷 (센서당 1행)"""
+    sensor = models.CharField(max_length=100, unique=True)
+    temperature = models.FloatField()
     co2 = models.IntegerField()
     rssi = models.IntegerField()
     receiver = models.CharField(max_length=100)
